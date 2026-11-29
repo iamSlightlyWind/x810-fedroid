@@ -293,6 +293,15 @@ CONFIG_NETFILTER_NETLINK_QUEUE=m
 CONFIG_NETFILTER_XT_TARGET_NFQUEUE=m
 CONFIG_NFT_QUEUE=m
 
+# nftables "fib" expression for the inet family.  firewalld's default
+# IPv6_rpfilter=strict installs its reverse-path filter in an inet table
+# ("fib saddr . mark . iif oif missing drop"), which needs nft_fib_inet.
+# Mainline sets NFT_FIB_IPV4/IPV6 but leaves this unset, so on a stock
+# install firewalld fails to load its ruleset ("Could not process rule: No such
+# file or directory") and exits ~2 s after boot, leaving the tablet with no
+# firewall.  Module, loaded on demand like the IPv4/IPv6 fib modules.
+CONFIG_NFT_FIB_INET=m
+
 # Boot images are flashed separately from the rootfs module tree. If a user
 # has temporarily mixed builds, reject only the stale module BTF metadata and
 # still load the ordinary kernel module; BTF is optional for module function.

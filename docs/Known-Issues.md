@@ -38,6 +38,7 @@ reused, and a retired number is simply absent rather than reassigned
 | 31 | Fine visual artifacts in GTK4 controls | mitigated by the global `GSK_GPU_DISABLE=merge` profile in rootfs/updater RPM; owner reported clean UI at normal speed with Vulkan/Turnip retained. This is a userspace workaround, not a driver fix |
 | 32 | External-display output/modesetting | open — current external-only mode shows a solid blue screen; the tablet panel works normally after disconnecting the monitor. Kernel DPU resource-reassignment patch is present, but does not fix this symptom |
 | 33 | Adreno 740 GMU HFI timeouts can stall the desktop | fix verified on-device: user reports three hours of GNOME use without freezes; no matching HFI errors in current boot |
+| 34 | firewalld exits at boot, leaving no firewall | fix in kernel config — `CONFIG_NFT_FIB_INET=m` added; needs the next kernel/boot-image release. Workaround: `IPv6_rpfilter=no` in `/etc/firewalld/firewalld.conf` |
 
 Haptics are enabled in the kernel source (stock-active-high GPIO18 plus
 `gpio-vibra`) and included in the kernel release; physical vibration is confirmed
@@ -446,3 +447,21 @@ GMU2HOST_INTR_INFO, although it only handles the CM3 fault bit. The HFI
 response and GPU power acknowledgement bits are polled by other code; clearing
 one before its waiter sees it loses the response. The new kernel patch limits
 the clear to CM3_FAULT. The candidate was built on devnode and flashed to the X810. After three hours of GNOME use, the user reports stable operation; the current boot has no GX_BW_PERF_VOTE timeout or unexpected-message entries.
+
+### 34 — firewalld exits at boot, leaving no firewall
+
+`firewalld.service` is enabled but goes inactive about two seconds after boot,
+logging `'python-nftables' failed: ... Error: Could not process rule: No such
+file or directory`, then failing to load both the user and the stock
+configuration. Fedora's default `IPv6_rpfilter=strict` makes firewalld add its
+reverse-path filter to an `inet` table using the nftables `fib` expression,
+which needs `nft_fib_inet`. The mainline base config builds `nft_fib_ipv4` and
+`nft_fib_ipv6` but leaves `CONFIG_NFT_FIB_INET` unset, so that rule (and with
+it the whole atomic ruleset) is rejected.
+
+Confirmed on an SM-X810 running `linux-x810-7.2.0-0.1`: the module is absent
+from `/lib/modules/$(uname -r)`, and setting `IPv6_rpfilter=no` lets firewalld
+start with the `public` zone on `wlp1s0`. The kernel fragment now enables
+`CONFIG_NFT_FIB_INET=m`. After installing a kernel with it, restore
+`IPv6_rpfilter=strict` and restart firewalld to get the reverse-path filter
+back.
