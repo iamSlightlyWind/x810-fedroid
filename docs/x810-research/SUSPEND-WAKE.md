@@ -1,6 +1,51 @@
 # X810 suspend/wake audit
 
-## Result
+## Update 2026-12-01: hang root cause found (dw9808-vcm)
+
+The intermittent suspend hang was traced on-device to the rear focus
+actuator driver, `dw9808-vcm` (`2-000c` on CCI), not to firmware or the wake
+path.
+
+How it was isolated (`/sys/power/pm_test` levels, `pm_async=0`):
+
+| Test | Result |
+|---|---|
+| real `deep` with RTC wake | 12 OK, 2 hangs (~1 in 7) |
+| real `s2idle` | 4 OK, 1 hang |
+| `pm_test=core` (no PSCI system suspend) | hang on cycle 5 |
+| `pm_test=devices` | hang on cycle 1–2, repeatedly |
+| `pm_test=freezer` | 20/20 OK |
+| `devices` with cam VCM, Wacom, cs35l45, BT unbound | 15/15 OK |
+| `devices` with only `dw9808-vcm` unbound | 15/15 OK |
+| `devices` with `dw9808-vcm` bound (cs35l45 unbound) | hang on cycle 1 |
+
+WirePlumber's libcamera monitor keeps the VCM subdev (`/dev/v4l-subdevN`)
+open, so the device is runtime-active even while the sensor is not streaming.
+`DEFINE_RUNTIME_DEV_PM_OPS` routes system sleep through
+`pm_runtime_force_suspend/resume`, which ran the runtime callbacks: they poll
+the status register and step the lens over CCI, although the driver's own
+comment notes the VCM only answers while the sensor streams. That CCI traffic
+hung the device suspend/resume phase. This also explains why the boot-time
+panel recovery cycle always worked: it runs before WirePlumber opens the
+camera.
+
+Fix (`kernel/files/dw9808_vcm.c`): dedicated system-sleep callbacks that only
+drop and retake the driver's reference on the shared `rear_cam_vio` rail and
+mark the actuator uninitialised. They do no I2C. The next focus write
+re-initialises it through `dw9808_ensure_ready()`. A `rail_held` flag keeps the
+regulator reference balanced on every path. Trade-off: the lens is not parked
+gently before the rail drops on system suspend.
+
+Validation on SM-X810 with the fix, nothing unbound and the VCM runtime-active:
+`pm_test=devices` 15/15, real `deep` with RTC wake 10/10 (CPUs 1–7 off via
+PSCI, ~2 s resume), real `s2idle` 10/10. No UFS errors, root stayed writable.
+These runs also carried the opt-in IPCC candidate below; whether that patch
+is still needed has **not** been tested separately.
+
+Still open: double-tap-to-wake (`fts1ba90a`) arms without error but did not
+wake the tablet from `deep`.
+
+## Result (before 2026-12-01)
 
 Deep suspend is still **unreliable and unvalidated** on the SM-X810. The
 available journal shows an attempted deep suspend that never logged a return,
