@@ -538,6 +538,8 @@
 
 		vreg_l12b_1p8: ldo12 {
 			regulator-name = "vreg_l12b_1p8";
+			/* touch (and panel) VDDIO: must stay up while APSS sleeps for double tap to wake */
+			qcom,sleep-follows-active;
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -553,6 +555,8 @@
 
 		vreg_l14b_3p3: ldo14 {
 			regulator-name = "vreg_l14b_3p3";
+			/* touch AVDD: must stay up while APSS sleeps for double tap to wake */
+			qcom,sleep-follows-active;
 			regulator-min-microvolt = <3304000>;
 			regulator-max-microvolt = <3304000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
