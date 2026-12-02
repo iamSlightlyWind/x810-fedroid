@@ -581,6 +581,7 @@ for unit in \
     gts9wifi-wait-sensor-proxy.timer \
     gts9wifi-bt-provision gts9wifi-bt-address bluetooth gts9wifi-mem-reclaim \
     gts9wifi-panel-coldboot-recover \
+    gts9wifi-sensors-after-resume \
     x810-powerkey \
     gts9wifi-grow-rootfs \
     gts9wifi-usb-net gts9wifi-wifi-recover gts9wifi-sensor-registry-perms \
