@@ -506,6 +506,13 @@ jobs:
                   openssl openssl-devel elfutils-libelf-devel python3 tar xz \
                   zstd rpm-build ccache dtc findutils dwarves dracut \
                   cpio lz4 iproute >/dev/null
+              # The floating fedora:44 image can ship a newer zstd CLI than the
+              # pinned snapshot; libzstd-devel then drags libzstd back to the
+              # snapshot version and the CLI fails with an undefined symbol
+              # while compressing modules. Keep the whole zstd stack on the
+              # snapshot.
+              dnf -y "${repo_args[@]}" distro-sync zstd libzstd libzstd-devel >/dev/null
+              zstd -q -c </dev/null >/dev/null
               mkdir -p /x810-cache/ccache-bin
               ln -sf "$(command -v ccache)" /x810-cache/ccache-bin/clang
               export PATH="/x810-cache/ccache-bin:$PATH"
