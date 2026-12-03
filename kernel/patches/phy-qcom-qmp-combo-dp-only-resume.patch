@@ -1,0 +1,115 @@
+Subject: phy: qcom: keep USB PCS untouched in DP-only mode on Linux 7.2
+
+The SM-X810 failed to resume DWC3 and its USB hub with a USB-C display
+using pin assignment C. Don't program or reset the USB PCS while the
+DisplayPort link owns all four lanes. Keep the USB consumer reference
+across multiplexing changes and use the old mode for teardown and the
+new mode for setup. Adapted from Joonhoe Kim's upstream patch:
+
+Reference: https://lkml.iu.edu/2611.0/07596.html
+
+Also fix the stale USB power-on error cleanup: pipe_clk is acquired by
+com_init() in 7.2 and must not be released by the USB PCS timeout path.
+Its owner handles cleanup; double release warns and can break other users.
+
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -3879,6 +3879,10 @@
+ 	unsigned int val;
+ 	int ret;
+ 
++	/* In DP-only mode the DisplayPort PHY owns all four lanes. */
++	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY)
++		return 0;
++
+ 	qmp_configure(qmp->dev, serdes, cfg->serdes_tbl, cfg->serdes_tbl_num);
+ 
+ 	/* Tx, Rx, and PCS configurations */
+@@ -3908,16 +3912,10 @@
+ 	status = pcs + cfg->regs[QPHY_PCS_STATUS];
+ 	ret = readl_poll_timeout(status, val, !(val & PHYSTATUS), 200,
+ 			PHY_INIT_COMPLETE_TIMEOUT);
+-	if (ret) {
++	if (ret)
+ 		dev_err(qmp->dev, "phy initialization timed-out\n");
+-		goto err_disable_pipe_clk;
+-	}
+-
+-	return 0;
+-
+-err_disable_pipe_clk:
+-	clk_disable_unprepare(qmp->pipe_clk);
+-
++
++	/* The common block owns pipe_clk and unwinds it in com_exit(). */
+ 	return ret;
+ }
+ 
+@@ -3925,6 +3923,9 @@
+ {
+ 	struct qmp_combo *qmp = phy_get_drvdata(phy);
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
++
++	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY)
++		return 0;
+ 
+ 	/* PHY reset */
+ 	qphy_setbits(qmp->pcs, cfg->regs[QPHY_SW_RESET], SW_RESET);
+@@ -4500,36 +4501,28 @@
+ 	dev_dbg(qmp->dev, "typec_mux_set: switching from qmpphy mode %d to %d\n",
+ 		qmp->qmpphy_mode, new_mode);
+ 
++	if (!qmp->init_count) {
++		qmp->qmpphy_mode = new_mode;
++		return 0;
++	}
++
++	if (qmp->usb_init_count)
++		qmp_combo_usb_power_off(qmp->usb_phy);
++
++	if (qmp->dp_init_count)
++		writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
++
++	qmp_combo_com_exit(qmp, true);
++
++	/* Preserve USB clients across DP-only mode; they still share com. */
+ 	qmp->qmpphy_mode = new_mode;
+-
+-	if (qmp->init_count) {
+-		if (qmp->usb_init_count)
+-			qmp_combo_usb_power_off(qmp->usb_phy);
+-
+-		if (qmp->dp_init_count)
+-			writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
+-
+-		qmp_combo_com_exit(qmp, true);
+-
+-		/* Now everything's powered down, power up the right PHYs */
+-		qmp_combo_com_init(qmp, true);
+-
+-		if (new_mode == QMPPHY_MODE_DP_ONLY) {
+-			if (qmp->usb_init_count)
+-				qmp->usb_init_count--;
+-		}
+-
+-		if (new_mode == QMPPHY_MODE_USB3DP || new_mode == QMPPHY_MODE_USB3_ONLY) {
+-			qmp_combo_usb_power_on(qmp->usb_phy);
+-			if (!qmp->usb_init_count)
+-				qmp->usb_init_count++;
+-		}
+-
+-		if (new_mode == QMPPHY_MODE_DP_ONLY || new_mode == QMPPHY_MODE_USB3DP) {
+-			if (qmp->dp_init_count)
+-				cfg->dp_aux_init(qmp);
+-		}
+-	}
++	qmp_combo_com_init(qmp, true);
++
++	if (qmp->usb_init_count)
++		qmp_combo_usb_power_on(qmp->usb_phy);
++
++	if (new_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_init_count)
++		cfg->dp_aux_init(qmp);
+ 
+ 	return 0;
+ }

@@ -1,0 +1,108 @@
+Subject: drm/client: stop optional fbdev vblank waits from flooding the console
+
+A display controller that misses its vblank can cause the fbdev damage
+worker to time out. The WARN emitted by that worker is written to the
+same framebuffer console and schedules more damage, causing a repeating
+timeout/printk cycle. Windstation hit this loop after a DPU frame timeout
+and transition to a text VT.
+
+Use a non-warning internal wait for optional client throttling only.
+Preserve driver-facing vblank diagnostics and the original wait duration.
+
+Patch by Krystian Kaniewski <krystianmkaniewski@gmail.com> from:
+https://lore.kernel.org/all/ad8b0286-7779-4682-9516-da4280f1d846@mail.kernel.org/
+Fixes: d8c4bddcd8bc ("drm/fb-helper: Synchronize dirty worker with vblank")
+Signed-off-by: Krystian Kaniewski <krystianmkaniewski@gmail.com>
+
+diff --git a/drivers/gpu/drm/drm_client_modeset.c b/drivers/gpu/drm/drm_client_modeset.c
+index 0080a8e..7ff0f24 100644
+--- a/drivers/gpu/drm/drm_client_modeset.c
++++ b/drivers/gpu/drm/drm_client_modeset.c
+@@ -1328,7 +1328,7 @@ int drm_client_modeset_wait_for_vblank(struct drm_client_dev *client, unsigned i
+ 	 */
+ 	ret = drm_crtc_vblank_get(crtc);
+ 	if (!ret) {
+-		drm_crtc_wait_one_vblank(crtc);
++		drm_crtc_wait_one_vblank_internal(crtc);
+ 		drm_crtc_vblank_put(crtc);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/drm_internal.h b/drivers/gpu/drm/drm_internal.h
+index f893b1e..6fd3367 100644
+--- a/drivers/gpu/drm/drm_internal.h
++++ b/drivers/gpu/drm/drm_internal.h
+@@ -115,6 +115,7 @@ void drm_vblank_disable_and_save(struct drm_device *dev, unsigned int pipe);
+ int drm_vblank_get(struct drm_device *dev, unsigned int pipe);
+ void drm_vblank_put(struct drm_device *dev, unsigned int pipe);
+ u64 drm_vblank_count(struct drm_device *dev, unsigned int pipe);
++int drm_crtc_wait_one_vblank_internal(struct drm_crtc *crtc);
+ 
+ /* drm_vblank_work.c */
+ static inline void drm_vblank_flush_worker(struct drm_vblank_crtc *vblank)
+diff --git a/drivers/gpu/drm/drm_vblank.c b/drivers/gpu/drm/drm_vblank.c
+index f90fb2d..9cac701 100644
+--- a/drivers/gpu/drm/drm_vblank.c
++++ b/drivers/gpu/drm/drm_vblank.c
+@@ -1297,6 +1297,32 @@ void drm_crtc_vblank_put(struct drm_crtc *crtc)
+ }
+ EXPORT_SYMBOL(drm_crtc_vblank_put);
+ 
++/**
++ * drm_crtc_wait_one_vblank_internal - wait for one vblank
++ * @crtc: DRM crtc
++ *
++ * This waits for one vblank to pass on @crtc, using the irq driver interfaces.
++ * Every caller must hold a vblank reference across the complete wait.
++ *
++ * Returns: 0 on success, negative error on failures.
++ */
++int drm_crtc_wait_one_vblank_internal(struct drm_crtc *crtc)
++{
++	struct drm_device *dev = crtc->dev;
++	int pipe = drm_crtc_index(crtc);
++	struct drm_vblank_crtc *vblank = drm_crtc_vblank_crtc(crtc);
++	int ret;
++	u64 last;
++
++	last = drm_vblank_count(dev, pipe);
++
++	ret = wait_event_timeout(vblank->queue,
++				 last != drm_vblank_count(dev, pipe),
++				 msecs_to_jiffies(1000));
++
++	return ret ? 0 : -ETIMEDOUT;
++}
++
+ /**
+  * drm_crtc_wait_one_vblank - wait for one vblank
+  * @crtc: DRM crtc
+@@ -1311,26 +1337,20 @@ int drm_crtc_wait_one_vblank(struct drm_crtc *crtc)
+ {
+ 	struct drm_device *dev = crtc->dev;
+ 	int pipe = drm_crtc_index(crtc);
+-	struct drm_vblank_crtc *vblank = drm_crtc_vblank_crtc(crtc);
+ 	int ret;
+-	u64 last;
+ 
+ 	ret = drm_vblank_get(dev, pipe);
+ 	if (drm_WARN(dev, ret, "vblank not available on crtc %i, ret=%i\n",
+ 		     pipe, ret))
+ 		return ret;
+ 
+-	last = drm_vblank_count(dev, pipe);
+-
+-	ret = wait_event_timeout(vblank->queue,
+-				 last != drm_vblank_count(dev, pipe),
+-				 msecs_to_jiffies(1000));
++	ret = drm_crtc_wait_one_vblank_internal(crtc);
+ 
+-	drm_WARN(dev, ret == 0, "vblank wait timed out on crtc %i\n", pipe);
++	drm_WARN(dev, ret == -ETIMEDOUT, "vblank wait timed out on crtc %i\n", pipe);
+ 
+ 	drm_vblank_put(dev, pipe);
+ 
+-	return ret ? 0 : -ETIMEDOUT;
++	return ret;
+ }
+ EXPORT_SYMBOL(drm_crtc_wait_one_vblank);
+ 

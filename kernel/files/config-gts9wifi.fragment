@@ -17,6 +17,8 @@ CONFIG_DRM_FBDEV_EMULATION=y
 CONFIG_FB=y
 CONFIG_FRAMEBUFFER_CONSOLE=y
 CONFIG_PM_DEBUG=y
+# GNOME LocalSearch requires Landlock to sandbox metadata extractors.
+CONFIG_SECURITY_LANDLOCK=y
 
 # CYG1 coin vibrator on TLMM GPIO18 (available from first input-device probe).
 CONFIG_INPUT_GPIO_VIBRA=y

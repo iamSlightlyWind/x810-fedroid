@@ -1,0 +1,31 @@
+Subject: drm/msm/dpu: keep command-mode vblank IRQ registered after kickoff timeout
+
+The pingpong-done timeout logger drops the read-pointer IRQ callback
+without releasing the users tracked by vblank_refcount. The following CTL
+reset does not restore the callback, and future vblank gets can succeed
+without registering it because the refcount is still positive.
+
+After a DSI kickoff timeout on the SM-X810, debugfs showed the active
+internal command-mode encoder's read-pointer callback was NULL and its
+vblank counter stopped; the independent external DP CRTC kept advancing.
+Text VT damage waits and compositor presentation consequently could
+not observe internal panel vblanks.
+
+Leave read-pointer IRQ ownership to control_vblank_irq(), which already
+serializes callback registration and removal on the reference count.
+The timeout path still reports the fault and requests the existing CTL
+recovery.
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+index 45079ee..5b8010f 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -200,8 +200,6 @@ static int _dpu_encoder_phys_cmd_handle_ppdone_timeout(
+ 			  cmd_enc->pp_timeout_report_cnt,
+ 			  atomic_read(&phys_enc->pending_kickoff_cnt));
+ 		msm_disp_snapshot_state(drm_enc->dev);
+-		dpu_core_irq_unregister_callback(phys_enc->dpu_kms,
+-				phys_enc->irq[INTR_IDX_RDPTR]);
+ 	}
+ 
+ 	atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
