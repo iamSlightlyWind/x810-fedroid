@@ -29,6 +29,7 @@ KERNEL_PATHS = (
     "kernel", "boot", "firmware/x810-cyg1", "firmware/x810-vpu-cyg1",
     "tools/fetch-x810-firmware.sh",
     "tools/make-twrp-zip.py", "tools/x810-gpu-firmware.py", "tools/x810-vpu-firmware.py",
+    "tools/verify-x810-kernel-payload.py",
 )
 ROOTFS_PATHS = (
     "rootfs",

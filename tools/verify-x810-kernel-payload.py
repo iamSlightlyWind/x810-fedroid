@@ -34,7 +34,7 @@ def main() -> None:
 
     required = (
         f"driver_revision={revision.group(1)}".encode(),
-        b"same-point PPS keep-alive completed without parking pump",
+        b"PPS bus did not settle: target=%dmV measured=%dmV",
         b"Handling deferred source Alert after PPS AMS",
     )
     for marker in required:
