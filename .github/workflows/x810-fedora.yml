@@ -25,6 +25,12 @@ permissions:
 
 env:
   KVER: 7.2.0-gts9wifi
+  # Same public base commit as x810-btwdroid/kernel/SOURCE.lock.
+  FIRMWARE_REPOSITORY: https://github.com/Azkali/gts9wifi-firmware.git
+  FIRMWARE_COMMIT: 3f6fff46e09fa359005653c2027d12525ec192ee
+  FIRMWARE_AUX_REPOSITORY: https://github.com/iamSlightlyWind/x810-btwdroid.git
+  FIRMWARE_AUX_COMMIT: 186a510812dd72d5a02d7fec8618e72dd0017efc
+  FIRMWARE_SHA256: 16e132c07a65cb5d1a5370ae0cccac327a59af41868821bd0a2b4f82658c8394
 
 concurrency:
   group: x810-fedora-build-release
@@ -287,7 +293,6 @@ jobs:
           DESKTOP: gnome
           FEDORA_BASE_COMPOSE: Fedora-44-20260422.1
           FEDORA_UPDATES_COMPOSE: Fedora-44-updates-20261101.0
-          FIRMWARE_SHA256: "30cace40556fdaf1577c76bedc1b1a6236f4acc23e9300253b3834fa7ed4bab5"
         run: |
           set -euo pipefail
           port_version="$PORT_VERSION_INPUT"
@@ -426,7 +431,6 @@ jobs:
 
       - name: Verify planned kernel fingerprint
         env:
-          FIRMWARE_SHA256: 30cace40556fdaf1577c76bedc1b1a6236f4acc23e9300253b3834fa7ed4bab5
           FEDORA_BASE_COMPOSE: ${{ needs.plan.outputs.fedora_base_compose }}
           FEDORA_UPDATES_COMPOSE: ${{ needs.plan.outputs.fedora_updates_compose }}
           EXPECTED_BUILD_KEY: ${{ needs.plan.outputs.kernel_key }}
@@ -439,6 +443,15 @@ jobs:
           [ "$actual" = "$EXPECTED_BUILD_KEY" ] || {
             echo "REFUSING: kernel build inputs changed after planning." >&2; exit 1;
           }
+
+      - name: Restore the pinned firmware cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/x810-firmware/firmware.tar.gz
+          key: x810-firmware-${{ env.FIRMWARE_SHA256 }}
+
+      - name: Preflight the pinned X810 firmware payload
+        run: bash tools/fetch-x810-firmware.sh "$RUNNER_TEMP/x810-firmware/firmware.tar.gz"
 
       - name: Restore kernel source and ccache
         id: restore_kernel_cache
@@ -466,8 +479,6 @@ jobs:
 
       - name: Build kernel RPM, initramfs, boot bundle and TWRP zip
         env:
-          FIRMWARE_URL: https://github.com/nacht20-de/gts9wifi-fedora/releases/download/kernel-7.2.0-rc3-gts9wifi-2/firmware-samsung-gts9wifi-v2.tar.gz
-          FIRMWARE_SHA256: 30cace40556fdaf1577c76bedc1b1a6236f4acc23e9300253b3834fa7ed4bab5
           FEDORA_BASE_COMPOSE: ${{ needs.plan.outputs.fedora_base_compose }}
           FEDORA_UPDATES_COMPOSE: ${{ needs.plan.outputs.fedora_updates_compose }}
           LINUX_SOURCE_SHA256: "f9fef3d14c0df53819026f4be74459835c2a0b0dcbf5b5bbd9ea19f0829402b3"
@@ -476,7 +487,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/x810-kernel-cache/ccache" "$RUNNER_TEMP/x810-dnf-kernel-cache"
           docker run --rm \
-            -e KVER -e FIRMWARE_URL -e FIRMWARE_SHA256 \
+            -e KVER -e FIRMWARE_SHA256 \
+            -e FIRMWARE_SOURCE_URL="${FIRMWARE_REPOSITORY%.git}/tree/$FIRMWARE_COMMIT" \
+            -e FIRMWARE_AUX_SOURCE_URL="${FIRMWARE_AUX_REPOSITORY%.git}/tree/$FIRMWARE_AUX_COMMIT" \
             -e FEDORA_BASE_COMPOSE -e FEDORA_UPDATES_COMPOSE \
             -e LINUX_SOURCE_SHA256 -e BUILD_SOURCE_SHA -e BUILD_KEY \
             -e CCACHE_DIR=/x810-cache/ccache \
@@ -484,6 +497,7 @@ jobs:
             -v "$PWD:/work" -w /work \
             -v "$RUNNER_TEMP/x810-kernel-cache:/x810-cache" \
             -v "$RUNNER_TEMP/x810-dnf-kernel-cache:/var/cache/libdnf5" \
+            -v "$RUNNER_TEMP/x810-firmware:/x810-firmware:ro" \
             -v "$RUNNER_TEMP/x810-gpu-firmware:/x810-gpu-firmware:ro" \
             quay.io/fedora/fedora:44 \
             bash -lc '
@@ -542,9 +556,8 @@ jobs:
               rpmbuild -bb --define "kversion 7.2.0" /work/kernel/kernel.spec
               cp ~/rpmbuild/RPMS/aarch64/*.rpm out-kernel/
               dnf -y "${repo_args[@]}" install out-kernel/*.rpm
-              curl -sfL "$FIRMWARE_URL" -o /tmp/fw.tar.gz
-              echo "$FIRMWARE_SHA256  /tmp/fw.tar.gz" | sha256sum -c -
-              tar xzf /tmp/fw.tar.gz -C /
+              echo "$FIRMWARE_SHA256  /x810-firmware/firmware.tar.gz" | sha256sum -c -
+              tar xzf /x810-firmware/firmware.tar.gz -C / usr/lib/firmware/
               python3 /work/tools/x810-gpu-firmware.py stage \
                 --source /x810-gpu-firmware --dest /usr/lib/firmware/qcom
               python3 /work/tools/x810-vpu-firmware.py stage \
@@ -569,13 +582,14 @@ jobs:
               (cd out-kernel && sha256sum "$(basename "${kernel_rpms[0]}")" > RPM-SHA256SUMS)
               kernel_rpm_nevra=$(rpm -qp --qf "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}" "${kernel_rpms[0]}")
               kernel_rpm_sha256=$(sha256sum "${kernel_rpms[0]}" | cut -d" " -f1)
-              firmware_sha256=$(sha256sum /tmp/fw.tar.gz | cut -d" " -f1)
+              firmware_sha256=$(sha256sum /x810-firmware/firmware.tar.gz | cut -d" " -f1)
               builder_rpm_inventory_sha256=$(rpm -qa --qf "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\\n" | LC_ALL=C sort | sha256sum | cut -d" " -f1)
               {
                 printf "kernel_rpm_nevra=%s\\n" "$kernel_rpm_nevra"
                 printf "kernel_rpm_sha256=%s\\n" "$kernel_rpm_sha256"
                 printf "firmware_sha256=%s\\n" "$firmware_sha256"
-                printf "firmware_source_url=%s\\n" "$FIRMWARE_URL"
+                printf "firmware_source_url=%s\\n" "$FIRMWARE_SOURCE_URL"
+                printf "firmware_aux_source_url=%s\\n" "$FIRMWARE_AUX_SOURCE_URL"
                 printf "repository_commit=%s\\n" "$BUILD_SOURCE_SHA"
                 printf "builder_image=quay.io/fedora/fedora:44\\n"
                 printf "fedora_base_compose=%s\\n" "$FEDORA_BASE_COMPOSE"
@@ -706,7 +720,6 @@ jobs:
           DESKTOP: ${{ needs.plan.outputs.desktop }}
           FEDORA_BASE_COMPOSE: ${{ needs.plan.outputs.fedora_base_compose }}
           FEDORA_UPDATES_COMPOSE: ${{ needs.plan.outputs.fedora_updates_compose }}
-          FIRMWARE_SHA256: 30cace40556fdaf1577c76bedc1b1a6236f4acc23e9300253b3834fa7ed4bab5
         run: |
           set -euo pipefail
           kdir="$RUNNER_TEMP/selected-kernel-${GITHUB_RUN_ID}"
@@ -833,6 +846,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore the pinned firmware cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/x810-firmware/firmware.tar.gz
+          key: x810-firmware-${{ env.FIRMWARE_SHA256 }}
+
+      - name: Preflight the pinned X810 firmware payload
+        run: bash tools/fetch-x810-firmware.sh "$RUNNER_TEMP/x810-firmware/firmware.tar.gz"
+
       - name: Run rootfs Fedora signing-key contract test
         run: python3 tools/test-rootfs-repo-gpg.py
 
@@ -855,7 +877,6 @@ jobs:
           FEDORA_UPDATES_COMPOSE: ${{ needs.plan.outputs.fedora_updates_compose }}
           GTS9_DESKTOP: ${{ needs.plan.outputs.desktop }}
           PORT_VERSION: ${{ needs.plan.outputs.port_version }}
-          FIRMWARE_SHA256: 30cace40556fdaf1577c76bedc1b1a6236f4acc23e9300253b3834fa7ed4bab5
           KERNEL_RPM_SHA256: ${{ needs.resolve_rootfs.outputs.kernel_rpm_sha256 }}
           EXPECTED_BUILD_KEY: ${{ needs.resolve_rootfs.outputs.rootfs_key }}
         run: |
@@ -877,15 +898,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/x810-dnf-rootfs-cache
           key: x810-dnf-rootfs-${{ runner.arch }}-44-${{ needs.plan.outputs.fedora_base_compose }}-${{ needs.plan.outputs.fedora_updates_compose }}
-
-      - name: Fetch pinned firmware payload
-        env:
-          FIRMWARE_URL: https://github.com/nacht20-de/gts9wifi-fedora/releases/download/kernel-7.2.0-rc3-gts9wifi-2/firmware-samsung-gts9wifi-v2.tar.gz
-          FIRMWARE_SHA256: 30cace40556fdaf1577c76bedc1b1a6236f4acc23e9300253b3834fa7ed4bab5
-        run: |
-          mkdir -p _ci
-          curl -sfL "$FIRMWARE_URL" -o _ci/firmware.tar.gz
-          echo "$FIRMWARE_SHA256  _ci/firmware.tar.gz" | sha256sum -c -
 
       - name: Verify and stage X810 CYG1 GPU firmware
         run: |
@@ -931,18 +943,21 @@ jobs:
           FEDORA_BASE_COMPOSE: ${{ needs.plan.outputs.fedora_base_compose }}
           FEDORA_UPDATES_COMPOSE: ${{ needs.plan.outputs.fedora_updates_compose }}
           GTS9_DESKTOP: ${{ needs.plan.outputs.desktop }}
-          FIRMWARE_URL: https://github.com/nacht20-de/gts9wifi-fedora/releases/download/kernel-7.2.0-rc3-gts9wifi-2/firmware-samsung-gts9wifi-v2.tar.gz
           BUILD_KEY: ${{ needs.resolve_rootfs.outputs.rootfs_key }}
         run: |
+          set -euo pipefail
+          echo "$FIRMWARE_SHA256  $RUNNER_TEMP/x810-firmware/firmware.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/x810-dnf-rootfs-cache"
           docker run --rm \
             -v "$PWD:/work" -w /work \
             -v "$RUNNER_TEMP/x810-dnf-rootfs-cache:/x810-dnf-cache" \
+            -v "$RUNNER_TEMP/x810-firmware:/x810-firmware:ro" \
             -v "$RUNNER_TEMP/x810-gpu-firmware:/x810-gpu-firmware:ro" \
-          -e FEDORA_RELEASE -e FEDORA_BASE_COMPOSE -e FEDORA_UPDATES_COMPOSE \
+            -e FEDORA_RELEASE -e FEDORA_BASE_COMPOSE -e FEDORA_UPDATES_COMPOSE \
             -e GTS9_DESKTOP -e PORT_VERSION \
-            -e FIRMWARE_TARBALL=/work/_ci/firmware.tar.gz \
-            -e FIRMWARE_SOURCE_URL="$FIRMWARE_URL" \
+            -e FIRMWARE_TARBALL=/x810-firmware/firmware.tar.gz \
+            -e FIRMWARE_SOURCE_URL="${FIRMWARE_REPOSITORY%.git}/tree/$FIRMWARE_COMMIT" \
+            -e FIRMWARE_AUX_SOURCE_URL="${FIRMWARE_AUX_REPOSITORY%.git}/tree/$FIRMWARE_AUX_COMMIT" \
             -e KERNEL_RPM=/work/_ci/kernel.rpm \
             -e X810_GPU_FIRMWARE_DIR=/x810-gpu-firmware \
             -e X810_DNF_CACHE_DIR=/x810-dnf-cache \

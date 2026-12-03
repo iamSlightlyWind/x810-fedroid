@@ -27,6 +27,7 @@ FULL_SET_RECIPE_REVISION = "1"
 
 KERNEL_PATHS = (
     "kernel", "boot", "firmware/x810-cyg1", "firmware/x810-vpu-cyg1",
+    "tools/fetch-x810-firmware.sh",
     "tools/make-twrp-zip.py", "tools/x810-gpu-firmware.py", "tools/x810-vpu-firmware.py",
 )
 ROOTFS_PATHS = (
@@ -35,6 +36,7 @@ ROOTFS_PATHS = (
     "firmware/x810-vpu-cyg1",
     "specs",
     "tools/bdftool.py",
+    "tools/fetch-x810-firmware.sh",
     "tools/stamp-port-metadata.py",
     "tools/build-port-support-rpm.sh",
     "tools/test-port-build-contract.py",

@@ -377,12 +377,9 @@ echo ">>> Injecting local assets"
 if [ -f "$firmware_tar" ]; then
     tar xzf "$firmware_tar" -C "$rootfs"
     sensor_tree="$rootfs/usr/share/qcom/sm8550/Samsung/gts9wifi"
-    # The pinned firmware archive is the sibling X710 donor and its sensor
-    # config/registry contains model-specific orientation and calibration.
-    # Never ship those files as X810 inputs: before sensorspd starts, the
-    # boot-time staging unit composes a volatile tree from this tablet's own
-    # mounted /vendor and /mnt/vendor/persist. Keep only the shared ADSP
-    # skeletons from the archive; socinfo is read from this kernel at runtime.
+    # Old local donor archives may contain model-specific orientation and
+    # calibration. Keep only the shared ADSP skeletons: the boot-time unit
+    # stages X810 sensor settings from this tablet's own read-only mounts.
     rm -rf -- "$sensor_tree/sensors" "$sensor_tree/socinfo"
 else
     missing_assets+=("firmware.tar.gz (Wi-Fi/BT/ADSP/audio blobs: run rootfs/fetch-local-assets.sh)")
@@ -686,6 +683,7 @@ fi
     printf 'dnf_install_weak_deps=false\n'
     printf 'dnf_tsflags=nodocs\n'
     printf 'firmware_source_url=%s\n' "${FIRMWARE_SOURCE_URL:-local-or-unspecified}"
+    printf 'firmware_aux_source_url=%s\n' "${FIRMWARE_AUX_SOURCE_URL:-unknown-local-source}"
     printf 'firmware_source_sha256=%s\n' "$firmware_sha256"
     printf 'firmware_tree_sha256=%s\n' "$(tree_sha256 "$rootfs/usr/lib/firmware")"
     printf 'kernel_module_tree_sha256=%s\n' "$(tree_sha256 "$rootfs/usr/lib/modules")"
