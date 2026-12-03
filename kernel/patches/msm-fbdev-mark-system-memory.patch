@@ -1,0 +1,19 @@
+Subject: drm/msm: mark the fbdev framebuffer as system memory
+
+The MSM fbdev implementation uses the system-memory drawing helpers and
+assigns a CPU mapping to screen_buffer. Mark it as virtual memory so the
+helpers do not warn on the first console draw.
+
+Backport to 7.2 of:
+https://lore.kernel.org/all/20260730-drm-msm-fbinfo-virt-v1-1-a27099a6dc58@oss.qualcomm.com/
+
+--- a/drivers/gpu/drm/msm/msm_fbdev.c
++++ b/drivers/gpu/drm/msm/msm_fbdev.c
+@@ -135,6 +135,7 @@ int msm_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
+ 	helper->fb = fb;
+ 
+ 	fbi->fbops = &msm_fb_ops;
++	fbi->flags |= FBINFO_VIRTFB; /* system memory */
+ 
+ 	drm_fb_helper_fill_info(fbi, helper, sizes);
+ 
