@@ -1113,10 +1113,23 @@ jobs:
           if missing:
               raise SystemExit("REFUSING to prune: latest aggregate is incomplete: " + ", ".join(missing))
           PY
-            echo "Validated complete aggregate $latest_tag; removing every other release."
-            tags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')
+            echo "Validated complete aggregate $latest_tag; retaining recent update bundles."
+            tags="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')"
+            history="$(printf '%s\n' "$tags" | awk -v latest="$latest_tag" '$0 != latest && /^x810-fedora-port-build-[0-9]+$/ {print}' | sort -t- -k5,5nr | sed -n '1,24p')"
             while IFS= read -r tag; do
               [[ -n "$tag" && "$tag" != "$latest_tag" ]] || continue
+              if grep -Fxq -- "$tag" <<< "$history"; then
+                assets="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+                if grep -Fxq update.zip <<< "$assets"; then
+                  while IFS= read -r asset; do
+                    case "$asset" in
+                      manifest.json|rootfs.tar.gz|rootfs.tar.zst|kernel.rpm|boot.img|init_boot.img|vendor_boot.img|dtbo.img)
+                        gh release delete-asset "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --yes ;;
+                    esac
+                  done <<< "$assets"
+                  continue
+                fi
+              fi
               gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
             done <<< "$tags"
           else

@@ -9,7 +9,7 @@ one package for the current port state, not a separate package per fix. Update
 on a main push also gets a unique RPM release based on its Actions run number.
 Manual **Build new** runs reuse the last successful push identity so Tab
 Companion can still resolve the bundle. They rebuild all components and, only
-after a complete aggregate succeeds, prune older releases; dependency caches
+after a complete aggregate succeeds, prune older full-image assets; dependency caches
 are retained.
 
 Pushing a relevant change to `main` runs `.github/workflows/x810-fedora.yml`.
@@ -23,8 +23,9 @@ The workflow:
 4. assembles one run-keyed release containing the updater ZIP, matched
    rootfs/kernel assets, the four individual boot images, and one compact
    release manifest; and
-5. after successful assembly, deletes every older/staging release, leaving only
-   the latest complete aggregate.
+5. after successful assembly, keeps the latest complete aggregate plus up to 24
+   older updater ZIPs under their original tags. Older images and staging
+   releases are pruned.
 
 The release tag begins `x810-fedora-port-build-` because Tab Companion resolves
 that asset using the successful push's Actions run ID. Its `update.zip`
@@ -98,3 +99,7 @@ When building a full rootfs/full-set by hand, pass the same explicit numeric
 version as `PORT_VERSION`. A developer/debug rootfs may use `unknown`, but it
 cannot be published as an updater-installable release until rebuilt with a
 numeric version.
+
+Both update channels show recent Actions runs, including failures. Only
+successful push runs can be selected. A run whose old bundle was already
+pruned cannot be installed.
