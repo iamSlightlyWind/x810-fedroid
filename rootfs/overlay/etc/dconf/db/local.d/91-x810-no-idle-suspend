@@ -1,0 +1,5 @@
+# Suspend is masked (Known-Issues #28), so GNOME's idle suspend can only fail.
+# The screen still blanks and locks on idle; remove this once suspend returns.
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
