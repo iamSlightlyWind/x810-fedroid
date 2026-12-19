@@ -121,6 +121,8 @@ if command -v systemctl >/dev/null 2>&1; then
         systemctl kill --signal=HUP systemd-logind.service >/dev/null 2>&1 || :
     fi
     systemctl enable x810-powerkey.service >/dev/null 2>&1 || :
+    # Restart the SSC sensor chain after resume (the sleep hook cannot).
+    systemctl enable gts9wifi-sensors-after-resume.service >/dev/null 2>&1 || :
     systemctl start x810-powerkey.service >/dev/null 2>&1 || :
     # The support RPM owns the pinned SSC-linked iio-sensor-proxy binary and
     # service files. Refresh an already-running proxy after replacement so

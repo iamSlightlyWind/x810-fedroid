@@ -1,0 +1,15 @@
+[Unit]
+Description=Restart the X810 sensor chain once resume has finished
+# The port's system-sleep 'post' hook runs inside the suspend transaction, so
+# its restart of gts9wifi-wait-sensor-proxy (which pulls in sensorspd, and
+# sensorspd Conflicts=suspend.target) is refused as destructive while
+# suspend.target still has its start job queued.  Ordered after
+# suspend.target, this runs once that job is done.
+After=suspend.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart --no-block gts9wifi-wait-sensor-proxy.service
+
+[Install]
+WantedBy=suspend.target

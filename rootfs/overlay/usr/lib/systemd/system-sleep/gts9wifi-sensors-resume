@@ -20,7 +20,10 @@ case "$1" in
 			2>/dev/null || true
 		;;
 	post)
-		systemctl restart --no-block \
-			gts9wifi-wait-sensor-proxy.service || true
+		# Nothing here: a restart from inside the suspend transaction is
+		# refused as destructive (sensorspd Conflicts=suspend.target while
+		# suspend.target still has its start job queued), which left the
+		# sensors dead after every resume.  gts9wifi-sensors-after-resume
+		# .service does it once the transaction is done.
 		;;
 esac
