@@ -329,6 +329,25 @@ the rails on and enables the IRQ as a wake source, reports `KEY_WAKEUP`, and
 registers as a wake source. Verified: a suspend entry was ended by a tap after
 12.7 s of sleep, while the 150 s RTC fallback never fired.
 
+That only worked for short naps. Once the SoC reached its deep idle state
+(at once in `deep`, after a few seconds in `s2idle`), the controller stopped
+seeing gestures. Even after a power-key wake its FIFO held no gesture event.
+Mainline `qcom-rpmh-regulator` votes only in RPMh's active set, so the touch
+rails (`vreg_l14b_3p3` AVDD, `vreg_l12b_1p8` VDDIO) lost their vote when APSS
+power collapsed. `qcom-rpmh-regulator-sleep-follows-active.patch` adds an
+opt-in `qcom,sleep-follows-active` property that mirrors every vote into the
+sleep set, and the DTS sets it on those two LDOs. When double tap is off the
+driver disables the rails, so the sleep set says "off" too.
+
+Measured on-device (tap about 60 s after suspend):
+
+| Case | Before | After |
+|---|---|---|
+| `s2idle`, CPU idle limited to WFI | wakes | — |
+| `s2idle`, normal idle | no wake | — |
+| `deep` | no wake | wakes after 250 s asleep |
+| 5× `deep` with double tap off | OK | OK |
+
 There is a UI: a GNOME Shell extension settings page toggles it through a
 device-control helper, the choice is saved under `/var/lib/gts9wifi/` and
 re-applied at boot, and a udev rule makes the touchscreen attribute

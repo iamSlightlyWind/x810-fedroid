@@ -1,0 +1,50 @@
+--- a/drivers/regulator/qcom-rpmh-regulator.c
++++ b/drivers/regulator/qcom-rpmh-regulator.c
+@@ -144,6 +144,10 @@
+  *				wait for an ACK from RPMh before continuing even
+  *				if it corresponds to a strictly lower power
+  *				state (e.g. enabled --> disabled).
++ * @sleep_follows_active: Boolean flag indicating that every request is also
++ *				cached as this master's sleep-set vote, so the
++ *				regulator keeps its active state while the
++ *				application processor is power collapsed.
+  * @enabled:			Flag indicating if the regulator is enabled or
+  *				not
+  * @bypassed:			Boolean indicating if the regulator is in
+@@ -159,6 +163,7 @@
+ 	struct regulator_desc		rdesc;
+ 	const struct rpmh_vreg_hw_data	*hw_data;
+ 	bool				always_wait_for_ack;
++	bool				sleep_follows_active;
+ 
+ 	int				enabled;
+ 	bool				bypassed;
+@@ -199,6 +204,19 @@
+ {
+ 	int ret;
+ 
++	/*
++	 * Active-only votes are dropped when the application processor
++	 * subsystem power collapses.  A consumer that must keep working then
++	 * (e.g. a touch controller armed for double tap to wake) needs the
++	 * same value in the sleep set.  rpmh_write() only caches non-active
++	 * states, so this does not wait for RPMh.
++	 */
++	if (vreg->sleep_follows_active) {
++		ret = rpmh_write(vreg->dev, RPMH_SLEEP_STATE, cmd, 1);
++		if (ret)
++			return ret;
++	}
++
+ 	if (wait_for_ack || vreg->always_wait_for_ack)
+ 		ret = rpmh_write(vreg->dev, RPMH_ACTIVE_ONLY_STATE, cmd, 1);
+ 	else
+@@ -502,6 +520,8 @@
+ 
+ 	vreg->always_wait_for_ack = of_property_read_bool(node,
+ 						"qcom,always-wait-for-ack");
++	vreg->sleep_follows_active = of_property_read_bool(node,
++						"qcom,sleep-follows-active");
+ 
+ 	vreg->rdesc.owner	= THIS_MODULE;
+ 	vreg->rdesc.type	= REGULATOR_VOLTAGE;
