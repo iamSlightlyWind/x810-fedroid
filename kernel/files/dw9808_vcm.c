@@ -26,6 +26,7 @@ struct dw9808_device {
 	struct regulator *vcc;
 	u16 position;
 	bool inited;
+	bool rail_held;	/* we hold a reference on vcc */
 };
 
 static inline struct dw9808_device *to_dw9808(struct v4l2_subdev *subdev)
@@ -181,7 +182,10 @@ static int dw9808_suspend(struct device *dev)
 	struct dw9808_device *dw9808 = to_dw9808(subdev);
 	int position, ret = 0;
 
-	if (!regulator_is_enabled(dw9808->vcc)) {
+	if (!dw9808->rail_held || !regulator_is_enabled(dw9808->vcc)) {
+		if (dw9808->rail_held)
+			regulator_disable(dw9808->vcc);
+		dw9808->rail_held = false;
 		dw9808->inited = false;
 		return 0;
 	}
@@ -197,6 +201,7 @@ static int dw9808_suspend(struct device *dev)
 	if (dw9808_write(client, DW9808_REG_CONTROL, 0x01) && !ret)
 		ret = -EIO;
 	regulator_disable(dw9808->vcc);
+	dw9808->rail_held = false;
 	dw9808->inited = false;
 	return ret;
 }
@@ -211,11 +216,13 @@ static int dw9808_resume(struct device *dev)
 	ret = regulator_enable(dw9808->vcc);
 	if (ret)
 		return ret;
+	dw9808->rail_held = true;
 	usleep_range(1000, 1100);
 
 	ret = dw9808_ensure_ready(dw9808, client);
 	if (ret) {
 		regulator_disable(dw9808->vcc);
+		dw9808->rail_held = false;
 		/* The shared rail may be off while the sensor is idle; keep the
 		 * open() alive and retry initialisation from dw9808_set_control()
 		 * once the sensor streams. */
@@ -236,8 +243,49 @@ static int dw9808_resume(struct device *dev)
 	return 0;
 }
 
-static DEFINE_RUNTIME_DEV_PM_OPS(dw9808_pm_ops, dw9808_suspend,
-				 dw9808_resume, NULL);
+/*
+ * System sleep must not touch the actuator over CCI.  A client (e.g. the
+ * PipeWire/libcamera monitor) keeps the subdev open, so the device stays
+ * runtime-active while the sensor is not streaming.  Running the runtime
+ * callbacks from system sleep then polls/steps the VCM over CCI, and on the
+ * SM-X810 that hung the whole suspend/resume path (reproduced with
+ * pm_test=devices; unbinding this device alone made it reliable).
+ *
+ * Only drop and retake our reference on the shared rail; the next focus
+ * write re-initialises the actuator through dw9808_ensure_ready().
+ */
+static int dw9808_system_suspend(struct device *dev)
+{
+	struct dw9808_device *dw9808 = to_dw9808(dev_get_drvdata(dev));
+
+	if (pm_runtime_status_suspended(dev) || !dw9808->rail_held)
+		return 0;
+
+	regulator_disable(dw9808->vcc);
+	dw9808->inited = false;
+	/* rail_held stays true: system resume retakes the reference. */
+	return 0;
+}
+
+static int dw9808_system_resume(struct device *dev)
+{
+	struct dw9808_device *dw9808 = to_dw9808(dev_get_drvdata(dev));
+	int ret;
+
+	if (pm_runtime_status_suspended(dev) || !dw9808->rail_held)
+		return 0;
+
+	dw9808->inited = false;
+	ret = regulator_enable(dw9808->vcc);
+	if (ret)
+		dw9808->rail_held = false;
+	return ret;
+}
+
+static const struct dev_pm_ops dw9808_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(dw9808_system_suspend, dw9808_system_resume)
+	RUNTIME_PM_OPS(dw9808_suspend, dw9808_resume, NULL)
+};
 
 static int dw9808_probe(struct i2c_client *client)
 {
