@@ -1350,6 +1350,8 @@
 		usb-role-switch = <&usb_1>;
 		retimer-switch;
 		orientation-switch;
+		/* TCPM reports plain USB attachments only via typec_set_mode(). */
+		mode-switch;
 
 		ports {
 			#address-cells = <1>;

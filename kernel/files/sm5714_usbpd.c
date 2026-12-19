@@ -79,6 +79,7 @@ struct sm5714_usbpd {
 	struct fwnode_handle *connector;
 	struct delayed_work cc_resync_work;
 	struct delayed_work otg_det_work;
+	struct delayed_work vbus_off_work;
 	struct gpio_desc *otg_det_gpio;
 	enum typec_cc_polarity polarity;
 	bool pr_swap_src_to_snk;
@@ -122,6 +123,27 @@ static void sm5714_usbpd_cc_resync_work(struct work_struct *work)
 			 cc);
 	tcpm_cc_change(sm->port);
 	tcpm_vbus_change(sm->port);
+}
+
+/*
+ * get_vbus() synthesises "VBUS present" while the OTG boost drives the
+ * connector, because STATUS1.VBUS_POK only reports an external source.  When
+ * the boost is switched off nothing in the SM5714 raises an interrupt (it never
+ * saw external VBUS), so TCPM keeps vbus_present=true / vbus_vsafe0v=false.
+ * The next source attachment then waits in SRC_ATTACH_WAIT for vSafe0V
+ * forever and the port ignores every later plug, including chargers.  Report
+ * the end of our own synthetic VBUS once the boost has had time to discharge.
+ */
+#define SM5714_OTG_VBUS_OFF_REPORT_MS	50
+
+static void sm5714_usbpd_vbus_off_work(struct work_struct *work)
+{
+	struct sm5714_usbpd *sm =
+		container_of(to_delayed_work(work), struct sm5714_usbpd,
+			     vbus_off_work);
+
+	if (!IS_ERR_OR_NULL(sm->port) && !sm5714_battery_is_otg_active())
+		tcpm_vbus_change(sm->port);
 }
 
 static void sm5714_usbpd_otg_det_work(struct work_struct *work)
@@ -470,6 +492,7 @@ static int sm5714_usbpd_set_vconn(struct tcpc_dev *tcpc, bool on)
 static int sm5714_usbpd_set_vbus(struct tcpc_dev *tcpc, bool on, bool charge)
 {
 	struct sm5714_usbpd *sm = tcpc_to_sm5714(tcpc);
+	bool was_otg;
 	int ret;
 
 	/*
@@ -500,6 +523,7 @@ static int sm5714_usbpd_set_vbus(struct tcpc_dev *tcpc, bool on, bool charge)
 				 msecs_to_jiffies(130));
 	}
 
+	was_otg = sm5714_battery_is_otg_active();
 	ret = sm5714_battery_set_otg(on);
 	if (!ret && on && sm->pr_swap_snk_to_src) {
 		sm->pr_swap_snk_to_src = false;
@@ -511,6 +535,15 @@ static int sm5714_usbpd_set_vbus(struct tcpc_dev *tcpc, bool on, bool charge)
 		if (sm->otg_det_gpio)
 			gpiod_set_value_cansleep(sm->otg_det_gpio, 0);
 	}
+	/*
+	 * Leave Source-to-Sink PR_SWAP on its existing timed path: the powered
+	 * dock takes over VBUS there and that flow is validated as is.
+	 */
+	if (on)
+		cancel_delayed_work(&sm->vbus_off_work);
+	else if (!ret && was_otg && !sm->pr_swap_src_to_snk)
+		mod_delayed_work(system_dfl_wq, &sm->vbus_off_work,
+				 msecs_to_jiffies(SM5714_OTG_VBUS_OFF_REPORT_MS));
 
 	return ret;
 }
@@ -750,6 +783,7 @@ static int sm5714_usbpd_probe(struct i2c_client *client)
 	mutex_init(&sm->lock);
 	INIT_DELAYED_WORK(&sm->cc_resync_work, sm5714_usbpd_cc_resync_work);
 	INIT_DELAYED_WORK(&sm->otg_det_work, sm5714_usbpd_otg_det_work);
+	INIT_DELAYED_WORK(&sm->vbus_off_work, sm5714_usbpd_vbus_off_work);
 	i2c_set_clientdata(client, sm);
 
 	sm->otg_det_gpio = devm_gpiod_get_optional(dev, "otg-det",
@@ -872,6 +906,8 @@ static int sm5714_usbpd_probe(struct i2c_client *client)
 
 unregister_port:
 	tcpm_unregister_port(sm->port);
+	/* Unregistering can switch VBUS off and queue the report above. */
+	cancel_delayed_work_sync(&sm->vbus_off_work);
 put_fwnode:
 	fwnode_handle_put(sm->connector);
 	return ret;
@@ -887,6 +923,7 @@ static void sm5714_usbpd_remove(struct i2c_client *client)
 		gpiod_set_value_cansleep(sm->otg_det_gpio, 0);
 	disable_irq_wake(client->irq);
 	tcpm_unregister_port(sm->port);
+	cancel_delayed_work_sync(&sm->vbus_off_work);
 	fwnode_handle_put(sm->connector);
 }
 

@@ -94,7 +94,56 @@ def active_session():
     return None
 
 
+def suspend_available():
+    """False while suspend.target is masked (issue #28 mitigation)."""
+    try:
+        state = subprocess.run(
+            ["systemctl", "is-enabled", "suspend.target"],
+            capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return state not in ("masked", "masked-runtime")
+
+
+def session_gdbus(uid, user, *args, timeout=5):
+    return subprocess.run(
+        ["runuser", "-u", user, "--",
+         "env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus" % uid,
+         "gdbus", "call", "--session"] + list(args),
+        capture_output=True, text=True, timeout=timeout)
+
+
+def lock_and_blank():
+    """Lock the active GNOME session and turn the panel off.
+
+    Used instead of suspend while suspend is masked.  The screensaver is only
+    ever activated here, never deactivated: waking is left to the key event
+    itself (or double tap), so this path can never unlock a session.
+    """
+    who = active_session()
+    if who is None:
+        log("short press: suspend masked and no active session, ignoring")
+        return
+    uid, user = who
+    base = ["--dest", "org.gnome.ScreenSaver",
+            "--object-path", "/org/gnome/ScreenSaver"]
+    try:
+        state = session_gdbus(uid, user, *base,
+                              "--method", "org.gnome.ScreenSaver.GetActive")
+        if state.returncode == 0 and "true" in state.stdout:
+            log("short press: screen already locked, leaving it to wake")
+            return
+        log("short press: suspend masked, locking and blanking the screen")
+        session_gdbus(uid, user, *base,
+                      "--method", "org.gnome.ScreenSaver.SetActive", "true")
+    except (OSError, subprocess.SubprocessError) as exc:
+        log("short press: cannot reach GNOME screensaver: %s" % exc)
+
+
 def short_press():
+    if not suspend_available():
+        lock_and_blank()
+        return None
     log("short press: suspending")
     subprocess.Popen(["systemctl", "suspend"])
     return time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)

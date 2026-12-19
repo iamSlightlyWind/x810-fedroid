@@ -31,11 +31,14 @@ struct ps5169 {
 	struct mutex lock;
 	struct typec_switch_dev *sw;
 	struct typec_retimer *retimer;
+	struct typec_mux_dev *mux;
 	struct typec_switch *typec_switch;
 	struct typec_mux *typec_mux;
 	struct usb_role_switch *role_switch;
 	enum typec_orientation orientation;
-	unsigned long mode;
+	unsigned long mode;		/* last alternate-mode (retimer) state */
+	unsigned long port_mode;	/* last port-level state from TCPM */
+	bool alt_active;		/* an alternate mode owns the lanes */
 	unsigned int svid;
 	u8 reg50;
 	u8 reg51;
@@ -70,17 +73,18 @@ static int ps5169_program(struct ps5169 *ps)
 {
 	bool reverse = ps->orientation == TYPEC_ORIENTATION_REVERSE;
 	enum usb_role role = USB_ROLE_NONE;
+	unsigned long state = ps->alt_active ? ps->mode : ps->port_mode;
 	u8 mode;
 	int ret;
 
 	if (ps->orientation == TYPEC_ORIENTATION_NONE ||
-	    ps->mode == TYPEC_STATE_SAFE)
+	    state == TYPEC_STATE_SAFE)
 		return ps5169_set_safe(ps);
 
 	if (ps->role_switch)
 		role = usb_role_switch_get_role(ps->role_switch);
 
-	switch (ps->mode) {
+	switch (state) {
 	case TYPEC_STATE_USB:
 		mode = reverse ? 0xd0 : 0xc0;
 		ret = regmap_write(ps->regmap, PS5169_REG_MODE, mode);
@@ -169,12 +173,39 @@ static int ps5169_retimer_set(struct typec_retimer *retimer,
 	mutex_lock(&ps->lock);
 	ps->mode = state->mode;
 	ps->svid = state->alt ? state->alt->svid : 0;
+	ps->alt_active = !!state->alt;
 	ret = ps5169_program(ps);
 	mutex_unlock(&ps->lock);
 	if (ret)
 		return ret;
 
 	return typec_mux_set(ps->typec_mux, &mux_state);
+}
+
+/*
+ * Port-level USB/SAFE state.  TCPM reports a plain USB attachment only through
+ * typec_set_mode() on the connector's mode-switch; the retimer path above is
+ * driven solely by alternate modes.  As a retimer-only device the PS5169 thus
+ * stayed in SAFE for every ordinary USB attachment and all USB 3 devices fell
+ * back to high speed.  typec_set_mode() runs after TCPM has applied the
+ * orientation and the USB role, so USB_DIRECTION is programmed correctly here.
+ * Alternate-mode states (state->alt set) keep using the retimer path only.
+ */
+static int ps5169_mux_set(struct typec_mux_dev *mux,
+			  struct typec_mux_state *state)
+{
+	struct ps5169 *ps = typec_mux_get_drvdata(mux);
+	int ret;
+
+	if (state->alt)
+		return 0;
+
+	mutex_lock(&ps->lock);
+	ps->port_mode = state->mode;
+	ps->alt_active = false;
+	ret = ps5169_program(ps);
+	mutex_unlock(&ps->lock);
+	return ret;
 }
 
 static int ps5169_hw_init(struct ps5169 *ps)
@@ -246,6 +277,7 @@ static int ps5169_probe(struct i2c_client *client)
 	mutex_init(&ps->lock);
 	ps->orientation = TYPEC_ORIENTATION_NONE;
 	ps->mode = TYPEC_STATE_SAFE;
+	ps->port_mode = TYPEC_STATE_SAFE;
 	ps->reg50 = 0x10;
 	ps->reg51 = 0x70;
 	ps->reg54 = 0x02;
@@ -302,9 +334,26 @@ static int ps5169_probe(struct i2c_client *client)
 		goto unregister_switch;
 	}
 
+	/* Optional: older DTs without mode-switch keep the retimer-only path. */
+	if (device_property_present(dev, "mode-switch")) {
+		struct typec_mux_desc mux_desc = { };
+
+		mux_desc.drvdata = ps;
+		mux_desc.fwnode = dev_fwnode(dev);
+		mux_desc.set = ps5169_mux_set;
+		ps->mux = typec_mux_register(dev, &mux_desc);
+		if (IS_ERR(ps->mux)) {
+			ret = dev_err_probe(dev, PTR_ERR(ps->mux),
+					    "failed to register mode switch\n");
+			goto unregister_retimer;
+		}
+	}
+
 	i2c_set_clientdata(client, ps);
 	return 0;
 
+unregister_retimer:
+	typec_retimer_unregister(ps->retimer);
 unregister_switch:
 	typec_switch_unregister(ps->sw);
 put_role:
@@ -320,6 +369,8 @@ static void ps5169_remove(struct i2c_client *client)
 {
 	struct ps5169 *ps = i2c_get_clientdata(client);
 
+	if (ps->mux)
+		typec_mux_unregister(ps->mux);
 	typec_retimer_unregister(ps->retimer);
 	typec_switch_unregister(ps->sw);
 	usb_role_switch_put(ps->role_switch);
